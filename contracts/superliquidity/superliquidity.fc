@@ -1,0 +1,131 @@
+;; SuperLiquidity Smart Contract with GitHub Reputation
+;; Implements microcollateral system using GitHub account metrics
+
+#include "stdlib.fc";
+#include "github_reputation.fc";
+
+const int op::provide_reputation = 0x50524f56;  ;; "PROV"
+const int op::create_transaction = 0x43524554;  ;; "CRET"
+const int op::match_transaction = 0x4d415443;   ;; "MATC"
+const int op::liquidate = 0x4c495155;           ;; "LIQU"
+
+;; Transaction States
+const int state::matching = 0;
+const int state::done = 1;
+const int state::liquidated = 2;
+
+;; Storage TL-B:
+;; storage#_ owner_address:MsgAddress
+;;           transactions:(HashmapE 64 Transaction)
+;;           min_reputation:uint32
+;;           = Storage;
+
+;; Transaction TL-B:
+;; transaction#_ id:uint64
+;;              state:uint8
+;;              owner:MsgAddress
+;;              reputation_score:uint32
+;;              amount:Coins
+;;              = Transaction;
+
+(slice, (cell, int)) load_data() inline {
+    slice ds = get_data().begin_parse();
+    return (ds~load_msg_addr(), (ds~load_dict(), ds~load_uint(32)));
+}
+
+() save_data(slice owner_address, cell transactions, int min_reputation) impure inline {
+    set_data(begin_cell()
+            .store_slice(owner_address)
+            .store_dict(transactions)
+            .store_uint(min_reputation, 32)
+            .end_cell());
+}
+
+() recv_internal(int msg_value, cell in_msg_full, slice in_msg_body) impure {
+    if (in_msg_body.slice_empty?()) {
+        return ();
+    }
+
+    slice cs = in_msg_full.begin_parse();
+    int flags = cs~load_uint(4);
+    if (flags & 1) {
+        return ();
+    }
+    slice sender_address = cs~load_msg_addr();
+
+    (slice owner_address, (cell transactions, int min_reputation)) = load_data();
+    
+    int op = in_msg_body~load_uint(32);
+
+    if (op == op::provide_reputation) {
+        ;; Process GitHub reputation data
+        (int stars, int followers, int contributions, int account_age_days) = load_reputation(in_msg_body);
+        int score = calculate_reputation_score(stars, followers, contributions, account_age_days);
+        
+        if (score >= min_reputation) {
+            ;; Store reputation data for the sender
+            cell reputation_data = create_reputation_data_message(stars, followers, contributions, account_age_days);
+            transactions~udict_set_ref(256, slice_hash(sender_address), reputation_data);
+        }
+        return save_data(owner_address, transactions, min_reputation);
+    }
+
+    if (op == op::create_transaction) {
+        ;; Create new transaction with reputation check
+        int amount = in_msg_body~load_coins();
+        int tx_id = now();
+        
+        ;; Check if sender has valid reputation
+        (cell reputation_data, int found) = transactions~udict_get_ref?(256, slice_hash(sender_address));
+        throw_unless(450, found);
+        
+        builder tx = begin_cell()
+                    .store_uint(tx_id, 64)
+                    .store_uint(state::matching, 8)
+                    .store_slice(sender_address)
+                    .store_coins(amount);
+                    
+        transactions~udict_set_builder(64, tx_id, tx);
+        return save_data(owner_address, transactions, min_reputation);
+    }
+
+    if (op == op::match_transaction) {
+        ;; Match existing transaction
+        int tx_id = in_msg_body~load_uint(64);
+        (slice tx_data, int found) = transactions~udict_get?(64, tx_id);
+        throw_unless(451, found);
+        
+        int current_state = tx_data~load_uint(8);
+        throw_unless(452, current_state == state::matching);
+        
+        ;; Update transaction state
+        builder new_tx = begin_cell()
+                        .store_uint(tx_id, 64)
+                        .store_uint(state::done, 8)
+                        .store_slice(tx_data);
+                        
+        transactions~udict_set_builder(64, tx_id, new_tx);
+        return save_data(owner_address, transactions, min_reputation);
+    }
+
+    if (op == op::liquidate) {
+        ;; Liquidate transaction
+        int tx_id = in_msg_body~load_uint(64);
+        (slice tx_data, int found) = transactions~udict_get?(64, tx_id);
+        throw_unless(451, found);
+        
+        int current_state = tx_data~load_uint(8);
+        throw_unless(453, current_state != state::done);
+        
+        ;; Update transaction state to liquidated
+        builder new_tx = begin_cell()
+                        .store_uint(tx_id, 64)
+                        .store_uint(state::liquidated, 8)
+                        .store_slice(tx_data);
+                        
+        transactions~udict_set_builder(64, tx_id, new_tx);
+        return save_data(owner_address, transactions, min_reputation);
+    }
+
+    throw(0xffff);
+}
