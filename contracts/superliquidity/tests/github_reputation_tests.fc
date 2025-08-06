@@ -1,0 +1,54 @@
+;; Tests for GitHub reputation calculation module
+
+#include "../github_reputation.fc";
+
+int __test_basic_reputation_calculation() {
+    int stars = 100;
+    int followers = 50;
+    int contributions = 200;
+    int account_age_days = 365;  ;; 1 year
+
+    int score = calculate_reputation_score(stars, followers, contributions, account_age_days);
+    ;; Expected: ~85 (40 for stars + 30 for followers + 10 for age + 5 for contributions)
+    return score > 80 & score <= 100;
+}
+
+int __test_minimum_requirements() {
+    ;; Test with values below minimum requirements
+    int score1 = calculate_reputation_score(5, 3, 20, 100);  ;; Should be 0
+    int score2 = calculate_reputation_score(100, 100, 100, 100);  ;; Should be 0 (too young account)
+    return (score1 == 0) & (score2 == 0);
+}
+
+int __test_reputation_data_serialization() {
+    int stars = 100;
+    int followers = 50;
+    int contributions = 200;
+    int account_age_days = 365;
+
+    cell msg = create_reputation_data_message(stars, followers, contributions, account_age_days);
+    slice s = msg.begin_parse();
+    
+    ;; Skip marker
+    s~load_uint(32);
+    
+    ;; Load and verify data
+    (int loaded_stars, int loaded_followers, int loaded_contributions, int loaded_age) = load_reputation(s);
+    
+    return (loaded_stars == stars) & 
+           (loaded_followers == followers) & 
+           (loaded_contributions == contributions) & 
+           (loaded_age == account_age_days);
+}
+
+int __test_collateral_verification() {
+    int required_score = 70;
+    
+    ;; Test valid collateral
+    int valid = verify_reputation_for_collateral(100, 50, 200, 365, required_score);
+    
+    ;; Test invalid collateral
+    int invalid = verify_reputation_for_collateral(10, 5, 50, 180, required_score);
+    
+    return valid & ~invalid;
+}

@@ -1,0 +1,59 @@
+;; GitHub Reputation Calculator for SuperLiquidity
+;; This module evaluates GitHub accounts for microcollateral
+
+#include "stdlib.fc";
+
+const int MIN_ACCOUNT_AGE_DAYS = 180;  ;; 6 months minimum
+const int MIN_STARS = 10;
+const int MIN_FOLLOWERS = 5;
+const int MIN_CONTRIBUTIONS = 50;
+
+;; Reputation structure
+;; stars:int, followers:int, contributions:int, account_age_days:int -> reputation:int
+(int, int, int, int) load_reputation(slice s) inline {
+    return (s~load_uint(32),  ;; stars
+            s~load_uint(32),  ;; followers
+            s~load_uint(32),  ;; contributions
+            s~load_uint(32)); ;; account_age_days
+}
+
+;; Store reputation data
+builder store_reputation(builder b, int stars, int followers, int contributions, int account_age_days) inline {
+    return b.store_uint(stars, 32)
+            .store_uint(followers, 32)
+            .store_uint(contributions, 32)
+            .store_uint(account_age_days, 32);
+}
+
+;; Calculate reputation score (0-100)
+int calculate_reputation_score(int stars, int followers, int contributions, int account_age_days) inline {
+    ;; Basic requirements check
+    if (account_age_days < MIN_ACCOUNT_AGE_DAYS) {
+        return 0;
+    }
+    if ((stars < MIN_STARS) | (followers < MIN_FOLLOWERS) | (contributions < MIN_CONTRIBUTIONS)) {
+        return 0;
+    }
+
+    ;; Weighted score calculation
+    int star_score = min(stars * 40 / 100, 40);  ;; 40% weight for stars
+    int follower_score = min(followers * 30 / 100, 30);  ;; 30% weight for followers
+    int contribution_score = min(contributions * 20 / 100, 20);  ;; 20% weight for contributions
+    int age_score = min(account_age_days * 10 / 365, 10);  ;; 10% weight for account age
+
+    return min(star_score + follower_score + contribution_score + age_score, 100);
+}
+
+;; Verify if reputation meets minimum requirements for microcollateral
+int verify_reputation_for_collateral(int stars, int followers, int contributions, int account_age_days, int required_score) inline {
+    int score = calculate_reputation_score(stars, followers, contributions, account_age_days);
+    return score >= required_score;
+}
+
+;; Get reputation data message
+cell create_reputation_data_message(int stars, int followers, int contributions, int account_age_days) inline {
+    return begin_cell()
+            .store_uint(0x52455055, 32)  ;; "REPU" marker
+            .store_reputation(stars, followers, contributions, account_age_days)
+            .end_cell();
+}
